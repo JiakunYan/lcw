@@ -243,6 +243,7 @@ device_t backend_mpi_t::alloc_device(int64_t max_put_length, comp_t put_comp)
   MPI_Info_set(hints, "mpi_assert_no_any_tag", "true");
   MPI_Info_set(hints, "mpi_assert_allow_overtaking", "true");
   MPI_Comm_set_info(device_p->comm, hints);
+  MPI_Info_free(&hints);
 #endif
   // get max tag
   int max_tag = 32767;
@@ -291,7 +292,22 @@ device_t backend_mpi_t::alloc_device(int64_t max_put_length, comp_t put_comp)
 void backend_mpi_t::free_device(device_t device)
 {
   auto* device_p = reinterpret_cast<mpi::device_t*>(device);
-  if (device_p->id != 0) MPI_SAFECALL(MPI_Comm_free(&device_p->comm));
+  if (device_p->enable_put) {
+    // Cancel the receive posted for puts so that the communicator is released.
+    auto& entry = device_p->pengine.put_entry;
+    if (entry.mpi_req != MPI_REQUEST_NULL) {
+      MPI_Status status;
+      int cancelled;
+      mpi::enter_stream_cs(device);
+      MPI_SAFECALL(MPI_Cancel(&entry.mpi_req));
+      MPI_SAFECALL(MPI_Wait(&entry.mpi_req, &status));
+      mpi::leave_stream_cs(device);
+      MPI_SAFECALL(MPI_Test_cancelled(&status, &cancelled));
+      if (!cancelled) LCW_Warn("free_device: dropping an unprogressed put\n");
+    }
+    delete entry.request;
+  }
+  MPI_SAFECALL(MPI_Comm_free(&device_p->comm));
 #ifdef LCW_MPI_USE_STREAM
   if (mpi::config.use_stream) {
     MPI_SAFECALL(MPIX_Stream_free(&device_p->stream));
