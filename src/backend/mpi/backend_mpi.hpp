@@ -21,6 +21,12 @@ namespace lcw
 class backend_mpi_t : public backend_base_t
 {
  public:
+  backend_mpi_t() = default;
+  // comm and thread_level come from lcw::initialize_mpi.
+  backend_mpi_t(MPI_Comm comm, int thread_level)
+      : m_comm(comm), m_thread_level(thread_level), m_caller_comm(true)
+  {
+  }
   std::string get_name() const override { return "mpi"; }
   backend_t get_backend() const override { return backend_t::MPI; }
   void initialize() override;
@@ -39,6 +45,11 @@ class backend_mpi_t : public backend_base_t
   tag_t get_max_tag(device_t device) override;
   void barrier(device_t device) override;
   comp_t alloc_cq() override;
+
+ private:
+  MPI_Comm m_comm = MPI_COMM_WORLD;
+  int m_thread_level = MPI_THREAD_MULTIPLE;
+  bool m_caller_comm = false;
 };
 
 namespace mpi
@@ -67,6 +78,10 @@ struct config_t {
   int g_num_comp_managers = 0;
 };
 extern config_t config;
+// LCW's duplicate of the communicator it runs on; devices duplicate it again.
+extern MPI_Comm g_comm;
+// Whether LCW called MPI_Init_thread and so must call MPI_Finalize.
+extern bool g_finalize_mpi;
 extern std::atomic<int> g_pending_msg;
 extern std::vector<std::shared_ptr<comp::manager_base_t>> g_comp_managers;
 extern std::atomic<int> g_ndevices;

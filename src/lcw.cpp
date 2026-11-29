@@ -1,4 +1,7 @@
 #include "lcwi.hpp"
+#ifdef LCW_ENABLE_BACKEND_MPI
+#include "api/lcw_mpi.hpp"
+#endif
 
 namespace lcw
 {
@@ -6,7 +9,9 @@ std::unique_ptr<backend_base_t> backend_p(nullptr);
 
 void init_env();
 
-void initialize(backend_t backend)
+// alloc_fn returns the backend object; it runs after the logger is set up.
+template <typename alloc_fn_t>
+static void initialize_impl(alloc_fn_t alloc_fn)
 {
   if (backend_p) {
     fprintf(stderr, "LCW has not been initialized or has been finalized!\n");
@@ -16,13 +21,28 @@ void initialize(backend_t backend)
   LCWI_log_init();
   custom_spinlock_init();
   init_env();
-  backend_p = alloc_backend(backend);
+  backend_p = alloc_fn();
   LCW_Log(LCW_LOG_TRACE, "init", "Start initializing\n");
   backend_p->initialize();
   LCT_set_rank(static_cast<int>(get_rank()));
   pcounter::initialize();
   LCW_Log(LCW_LOG_TRACE, "init", "Initialize successfully\n");
 }
+
+void initialize(backend_t backend)
+{
+  initialize_impl([backend] { return alloc_backend(backend); });
+}
+
+#ifdef LCW_ENABLE_BACKEND_MPI
+void initialize_mpi(MPI_Comm comm, int thread_level)
+{
+  initialize_impl([comm, thread_level] {
+    return std::unique_ptr<backend_base_t>(
+        new backend_mpi_t(comm, thread_level));
+  });
+}
+#endif
 
 void finalize()
 {

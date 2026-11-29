@@ -13,19 +13,50 @@ char padding0[LCW_CACHE_LINE];
 std::atomic<int> g_pending_msg(0);
 char padding1[LCW_CACHE_LINE];
 config_t config;
+MPI_Comm g_comm = MPI_COMM_NULL;
+bool g_finalize_mpi = false;
 std::vector<std::shared_ptr<comp::manager_base_t>> g_comp_managers;
 std::atomic<int> g_ndevices(0);
+
+static const char* thread_level_name(int level)
+{
+  if (level == MPI_THREAD_SINGLE) return "MPI_THREAD_SINGLE";
+  if (level == MPI_THREAD_FUNNELED) return "MPI_THREAD_FUNNELED";
+  if (level == MPI_THREAD_SERIALIZED) return "MPI_THREAD_SERIALIZED";
+  if (level == MPI_THREAD_MULTIPLE) return "MPI_THREAD_MULTIPLE";
+  return "unknown";
+}
 }  // namespace mpi
 
 void backend_mpi_t::initialize()
 {
-  int provided;
-  MPI_SAFECALL(
-      MPI_Init_thread(nullptr, nullptr, MPI_THREAD_MULTIPLE, &provided));
-  LCW_Assert(provided == MPI_THREAD_MULTIPLE,
-             "Cannot enable multithreaded MPI!\n");
-  MPI_SAFECALL(MPI_Comm_rank(MPI_COMM_WORLD, &mpi::g_rank));
-  MPI_SAFECALL(MPI_Comm_size(MPI_COMM_WORLD, &mpi::g_nranks));
+  int initialized, provided;
+  MPI_SAFECALL(MPI_Initialized(&initialized));
+  if (initialized) {
+    // The program owns MPI.
+    int finalized;
+    MPI_SAFECALL(MPI_Finalized(&finalized));
+    LCW_Assert(!finalized, "MPI has already been finalized!\n");
+    MPI_SAFECALL(MPI_Query_thread(&provided));
+    mpi::g_finalize_mpi = false;
+  } else {
+    LCW_Assert(!m_caller_comm,
+               "lcw::initialize_mpi: MPI must be initialized by the caller!\n");
+    MPI_SAFECALL(MPI_Init_thread(nullptr, nullptr, m_thread_level, &provided));
+    mpi::g_finalize_mpi = true;
+  }
+  LCW_Assert(provided >= m_thread_level,
+             "MPI provides thread level %s but LCW needs %s!\n",
+             mpi::thread_level_name(provided),
+             mpi::thread_level_name(m_thread_level));
+  // Do not inherit info hints from m_comm; devices set their own.
+#if MPI_VERSION >= 3
+  MPI_SAFECALL(MPI_Comm_dup_with_info(m_comm, MPI_INFO_NULL, &mpi::g_comm));
+#else
+  MPI_SAFECALL(MPI_Comm_dup(m_comm, &mpi::g_comm));
+#endif
+  MPI_SAFECALL(MPI_Comm_rank(mpi::g_comm, &mpi::g_rank));
+  MPI_SAFECALL(MPI_Comm_size(mpi::g_comm, &mpi::g_nranks));
 
   // Completion queue type
   {
@@ -182,7 +213,8 @@ void backend_mpi_t::initialize()
 void backend_mpi_t::finalize()
 {
   mpi::g_comp_managers.clear();
-  MPI_SAFECALL(MPI_Finalize());
+  MPI_SAFECALL(MPI_Comm_free(&mpi::g_comm));
+  if (mpi::g_finalize_mpi) MPI_SAFECALL(MPI_Finalize());
 }
 
 int64_t backend_mpi_t::get_rank() { return mpi::g_rank; }
@@ -231,11 +263,11 @@ device_t backend_mpi_t::alloc_device(int64_t max_put_length, comp_t put_comp)
   if (mpi::config.use_stream) {
 #ifdef LCW_MPI_USE_STREAM
     MPI_SAFECALL(MPIX_Stream_create(MPI_INFO_NULL, &device_p->stream));
-    MPI_SAFECALL(MPIX_Stream_comm_create(MPI_COMM_WORLD, device_p->stream,
+    MPI_SAFECALL(MPIX_Stream_comm_create(mpi::g_comm, device_p->stream,
                                          &device_p->comm));
 #endif
   } else {
-    MPI_SAFECALL(MPI_Comm_dup(MPI_COMM_WORLD, &device_p->comm));
+    MPI_SAFECALL(MPI_Comm_dup(mpi::g_comm, &device_p->comm));
   }
 #if MPI_VERSION >= 3
   MPI_Info hints;
@@ -243,6 +275,7 @@ device_t backend_mpi_t::alloc_device(int64_t max_put_length, comp_t put_comp)
   MPI_Info_set(hints, "mpi_assert_no_any_tag", "true");
   MPI_Info_set(hints, "mpi_assert_allow_overtaking", "true");
   MPI_Comm_set_info(device_p->comm, hints);
+  MPI_Info_free(&hints);
 #endif
   // get max tag
   int max_tag = 32767;
@@ -291,7 +324,22 @@ device_t backend_mpi_t::alloc_device(int64_t max_put_length, comp_t put_comp)
 void backend_mpi_t::free_device(device_t device)
 {
   auto* device_p = reinterpret_cast<mpi::device_t*>(device);
-  if (device_p->id != 0) MPI_SAFECALL(MPI_Comm_free(&device_p->comm));
+  if (device_p->enable_put) {
+    // Cancel the receive posted for puts so that the communicator is released.
+    auto& entry = device_p->pengine.put_entry;
+    if (entry.mpi_req != MPI_REQUEST_NULL) {
+      MPI_Status status;
+      int cancelled;
+      mpi::enter_stream_cs(device);
+      MPI_SAFECALL(MPI_Cancel(&entry.mpi_req));
+      MPI_SAFECALL(MPI_Wait(&entry.mpi_req, &status));
+      mpi::leave_stream_cs(device);
+      MPI_SAFECALL(MPI_Test_cancelled(&status, &cancelled));
+      if (!cancelled) LCW_Warn("free_device: dropping an unprogressed put\n");
+    }
+    delete entry.request;
+  }
+  MPI_SAFECALL(MPI_Comm_free(&device_p->comm));
 #ifdef LCW_MPI_USE_STREAM
   if (mpi::config.use_stream) {
     MPI_SAFECALL(MPIX_Stream_free(&device_p->stream));

@@ -65,6 +65,32 @@ or
 srun -n 2 ./hello_world
 ```
 
+## Use LCW in a program that owns MPI
+
+With the MPI backend, `lcw::initialize()` calls `MPI_Init_thread` (asking for
+`MPI_THREAD_MULTIPLE`) only if MPI is not initialized yet, and `lcw::finalize()`
+calls `MPI_Finalize` only in that case. If the program has initialized MPI,
+LCW checks the thread level with `MPI_Query_thread`, communicates on duplicates
+of `MPI_COMM_WORLD`, and leaves `MPI_Finalize` to the program.
+
+To run LCW on another communicator, include `lcw_mpi.hpp` (it needs `mpi.h`;
+`lcw.hpp` does not) and call
+```
+lcw::initialize_mpi(comm);                          // needs MPI_THREAD_MULTIPLE
+lcw::initialize_mpi(comm, MPI_THREAD_SERIALIZED);   // see below
+```
+The program must initialize MPI first. LCW duplicates `comm`, so the program
+may free `comm` afterwards; LCW ranks are ranks in `comm`. `lcw::finalize()`
+frees all communicators LCW created and does not call `MPI_Finalize`, after
+which the program may keep using MPI and may initialize LCW again.
+
+LCW makes MPI calls only from the threads that call LCW functions, and it does
+not serialize them. Pass `MPI_THREAD_SERIALIZED` only if the program calls LCW
+and MPI from one thread at a time, or `MPI_THREAD_FUNNELED` only if it calls
+them only from the thread that initialized MPI.
+
+See [caller_owned_mpi.cpp](examples/mpi/caller_owned_mpi.cpp) for an example.
+
 ## Write an LCI program
 
 See [examples](examples) for some example code.

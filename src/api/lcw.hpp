@@ -115,6 +115,13 @@ using handler_t = void (*)(request_t request);
  * @ingroup LCW_SETUP
  * @brief Initialize the LCW runtime. No LCW calls are allowed to be called
  * before LCW_initialize except @ref LCW_initialized.
+ *
+ * With the MPI backend, LCW communicates on duplicates of MPI_COMM_WORLD. If
+ * MPI is not initialized, LCW calls MPI_Init_thread with MPI_THREAD_MULTIPLE
+ * and lcw::finalize calls MPI_Finalize. If MPI is already initialized, LCW
+ * requires MPI_THREAD_MULTIPLE (checked with MPI_Query_thread) and leaves
+ * MPI_Finalize to the program. To use another communicator or thread level,
+ * see lcw::initialize_mpi in lcw_mpi.hpp.
  */
 LCW_API void initialize(backend_t backend = backend_t::AUTO);
 
