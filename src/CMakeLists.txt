@@ -28,8 +28,8 @@ target_include_directories(
 
 # LCI
 set(LCW_FETCH_LCI_TAG
-    "f72956b4609c796b5faac1c24a782dd8ac824ad6"
-    CACHE STRING "The tag to fetch for LCI") # master branch as of 2025-12-10
+    "60e829841181701ef37f34f4f1def0661b9345fe"
+    CACHE STRING "The tag to fetch for LCI") # master branch as of 2026-12-15
 option(LCW_TRY_ENABLE_BACKEND_LCI "whether to enable the LCI backend" ON)
 
 find_package(
